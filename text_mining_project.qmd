@@ -1,0 +1,469 @@
+---
+title: "The Office Text Mining Project"
+author: "Bryton Hazelton"
+format: pdf
+---
+
+
+
+I chose the schrute package in R, which has the full script transcripts from all 9 seasons of The Office (US). Every row is a line of dialogue along with the season, episode, and character who said it.
+
+
+
+```{r}
+library(tidyverse)
+library(tidytext)
+library(textdata)
+library(schrute)
+library(topicmodels)
+
+
+set.seed(123)
+```
+
+
+
+## Getting Data Ready
+
+I loaded theoffice and checked how many lines and episodes were in the dataset. Some rows have missing text so I filtered those out and made an episode_id column combining the season and episode number.
+
+
+
+```{r}
+
+office <- theoffice %>%
+  filter(!is.na(text), !is.na(character)) %>%
+  mutate(episode_id = paste(season, episode, sep = "_"))
+
+
+nrow(office)
+
+n_distinct(office$episode_id)
+```
+
+
+I tokenized the lines into individual words with unnest_tokens() and removed standard English stop words using stop_words. When I checked the most common words after that, a lot of spoken TV filler words like "yeah", "hey", "uh", "oh", and "gonna" were still at the top because TV dialogue is much more casual than books. I made a small list of those filler words and removed them too, along with plain numbers.
+
+
+
+```{r}
+
+data(stop_words)
+
+
+
+filler_words <- tibble(
+
+  word = c("yeah", "hey", "uh", "um", "oh", "okay", "ok", "gonna",
+
+           "wanna", "gotta", "ya", "yep", "nope", "hmm", "huh", "ah", "ha")
+
+)
+
+
+
+office_words <- office %>%
+
+  unnest_tokens(word, text) %>%
+
+  anti_join(stop_words, by = "word") %>%
+
+  anti_join(filler_words, by = "word") %>%
+
+  filter(!str_detect(word, "^[0-9]+$"))
+
+
+
+office_words %>%
+
+  count(word, sort = TRUE) %>%
+
+  slice_head(n = 15) %>%
+
+  ggplot(aes(x = n, y = reorder(word, n))) +
+
+  geom_col(fill = "steelblue") +
+
+  labs(
+
+    title = "15 Most Common Words in The Office",
+
+    x = "Count",
+
+    y = ""
+
+  ) +
+
+  theme_bw()
+
+```
+
+
+
+Even after removing stop words and filler words, character names (like Michael, Dwight, and Jim) and everyday workplace words ("time", "guy", "office", "paper") show up the most across the whole show.
+
+
+
+I also pulled the 6 characters with the most lines so I could compare their sentiment next.
+
+
+
+```{r}
+
+top_chars <- office %>%
+
+  count(character, sort = TRUE) %>%
+
+  slice_head(n = 6)
+
+
+
+top_chars
+
+```
+
+
+
+## Sentiment Analysis (Comparing Bing and AFINN)
+
+
+
+For my first text mining method, I used sentiment analysis to look at the emotional tone of the dialogue across the main characters and across all 9 seasons. To check how consistent the results are, I compared two different sentiment lexicons from `tidytext`: **bing** (which labels words as positive or negative) and **AFINN** (which scores words from -5 to +5).
+
+
+
+First, I checked each of the top 6 characters using the `bing` lexicon.
+
+
+
+```{r}
+
+bing <- get_sentiments("bing")
+
+
+
+char_sentiment <- office_words %>%
+
+  filter(character %in% top_chars$character) %>%
+
+  inner_join(bing, by = "word") %>%
+
+  count(character, sentiment) %>%
+
+  pivot_wider(names_from = sentiment, values_from = n, values_fill = 0) %>%
+
+  mutate(
+
+    net_sentiment = positive - negative,
+
+    pct_positive = round(positive / (positive + negative) * 100, 1)
+
+  )
+
+
+
+char_sentiment
+
+```
+
+
+
+Next, I scored every episode with both `bing` and `afinn` to see how episode sentiment looks across Seasons 1 through 9 and whether the two lexicons agree with each other.
+
+
+
+```{r}
+
+afinn <- get_sentiments("afinn")
+
+
+
+bing_episodes <- office_words %>%
+
+  inner_join(bing, by = "word") %>%
+
+  count(season, episode_id, sentiment) %>%
+
+  pivot_wider(names_from = sentiment, values_from = n, values_fill = 0) %>%
+
+  mutate(bing_score = positive - negative)
+
+
+
+afinn_episodes <- office_words %>%
+
+  inner_join(afinn, by = "word") %>%
+
+  group_by(season, episode_id) %>%
+
+  summarise(afinn_score = sum(value), .groups = "drop")
+
+
+
+both_sentiments <- bing_episodes %>%
+
+  inner_join(afinn_episodes, by = c("season", "episode_id"))
+
+
+
+cor(both_sentiments$bing_score, both_sentiments$afinn_score)
+
+```
+
+
+
+```{r}
+
+ggplot(both_sentiments, aes(x = factor(season), y = bing_score)) +
+
+  geom_boxplot(fill = "lightblue") +
+
+  geom_hline(yintercept = 0, linetype = "dashed") +
+
+  labs(
+
+    title = "Episode Sentiment by Season (Bing Lexicon)",
+
+    x = "Season",
+
+    y = "Positive Words Minus Negative Words"
+
+  ) +
+
+  theme_bw()
+
+
+
+ggplot(both_sentiments, aes(x = bing_score, y = afinn_score)) +
+
+  geom_point(alpha = 0.6, color = "steelblue") +
+
+  geom_smooth(method = "lm", se = FALSE, color = "darkred") +
+
+  labs(
+
+    title = "Comparing Bing vs. AFINN Episode Sentiment Scores",
+
+    x = "Bing Net Score",
+
+    y = "AFINN Total Score"
+
+  ) +
+
+  theme_bw()
+
+```
+
+
+
+Comparing the two lexicons shows a strong positive correlation (`r round(cor(both_sentiments$bing_score, both_sentiments$afinn_score), 2)`), meaning they mostly agree on which episodes are more positive or more negative. Most episodes lean slightly positive overall because everyday polite words like "good", "great", and "love" show up a lot in conversation. One limitation I noticed is that dictionary-based sentiment cannot pick up sarcasm or deadpan humor, which *The Office* uses constantly.
+
+
+
+## Topic Modeling with LDA
+
+
+
+For my second text mining method, I used Latent Dirichlet Allocation (LDA) to see what hidden topics show up across episodes without giving the model any season or character labels. In LDA, every episode is treated as a mixture of topics and every topic is a mixture of words.
+
+
+
+To build the Document-Term Matrix (DTM) without including tons of one-off words, I only kept words that appeared at least 5 times across the series.
+
+
+
+```{r}
+
+ep_counts <- office_words %>%
+
+  count(episode_id, word)
+
+
+
+common_words <- ep_counts %>%
+
+  group_by(word) %>%
+
+  summarise(total = sum(n)) %>%
+
+  filter(total >= 5)
+
+
+
+ep_dtm <- ep_counts %>%
+
+  filter(word %in% common_words$word) %>%
+
+  cast_dtm(episode_id, word, n)
+
+
+
+ep_dtm
+
+```
+
+
+
+Because LDA requires picking the number of topics (`k`) ahead of time, I used 5-fold cross-validation to test `k = 3, 5, 7, 9` and measured perplexity on the held-out episodes. Lower perplexity means the model generalizes better to unseen episodes.
+
+
+
+```{r}
+
+k_values <- c(3, 5, 7, 9)
+
+folds <- sample(rep(1:5, length.out = nrow(ep_dtm)))
+
+
+
+cv_perplexity <- tibble(k = numeric(), mean_perplexity = numeric())
+
+
+
+for (k in k_values) {
+
+  fold_perp <- numeric(5)
+
+  for (f in 1:5) {
+
+    train_dtm <- ep_dtm[folds != f, ]
+
+    test_dtm  <- ep_dtm[folds == f, ]
+
+    lda_temp <- LDA(train_dtm, k = k, control = list(seed = 123))
+
+    fold_perp[f] <- perplexity(lda_temp, newdata = test_dtm)
+
+  }
+
+  cv_perplexity <- add_row(cv_perplexity, k = k, mean_perplexity = mean(fold_perp))
+
+}
+
+
+
+cv_perplexity
+
+
+
+ggplot(cv_perplexity, aes(x = k, y = mean_perplexity)) +
+
+  geom_line() +
+
+  geom_point(size = 3) +
+
+  labs(
+
+    title = "5-Fold Cross-Validation Perplexity Across Topic Counts",
+
+    x = "Number of Topics (k)",
+
+    y = "Mean Perplexity"
+
+  ) +
+
+  theme_bw()
+
+```
+
+
+
+Using the `k` with the lowest mean perplexity (`k = `r cv_perplexity$k[which.min(cv_perplexity$mean_perplexity)]``), I fit the final LDA model on all episodes and plotted the top 8 words (`beta` probabilities) for each topic.
+
+
+
+```{r}
+
+best_k <- cv_perplexity$k[which.min(cv_perplexity$mean_perplexity)]
+
+lda_model <- LDA(ep_dtm, k = best_k, control = list(seed = 123))
+
+
+
+top_terms <- tidy(lda_model, matrix = "beta") %>%
+
+  group_by(topic) %>%
+
+  slice_max(beta, n = 8, with_ties = FALSE)
+
+
+
+ggplot(top_terms, aes(x = beta, y = reorder(term, beta), fill = factor(topic))) +
+
+  geom_col(show.legend = FALSE) +
+
+  facet_wrap(~ topic, scales = "free") +
+
+  labs(
+
+    title = "Top Words in Each LDA Topic",
+
+    x = "Beta (Word Probability)",
+
+    y = ""
+
+  ) +
+
+  theme_bw()
+
+```
+
+
+
+Finally, I checked each episode's topic proportions (`gamma`) averaged by season to see if the topics changed over the course of the show.
+
+
+
+```{r}
+
+ep_seasons <- office %>%
+
+  distinct(episode_id, season)
+
+
+
+topic_seasons <- tidy(lda_model, matrix = "gamma") %>%
+
+  left_join(ep_seasons, by = c("document" = "episode_id")) %>%
+
+  group_by(season, topic) %>%
+
+  summarise(avg_gamma = mean(gamma), .groups = "drop")
+
+
+
+ggplot(topic_seasons, aes(x = season, y = avg_gamma, color = factor(topic))) +
+
+  geom_line(linewidth = 1) +
+
+  geom_point() +
+
+  scale_x_continuous(breaks = 1:9) +
+
+  labs(
+
+    title = "Average Topic Proportions Across Seasons 1-9",
+
+    x = "Season",
+
+    y = "Average Gamma",
+
+    color = "Topic"
+
+  ) +
+
+  theme_bw()
+
+```
+
+
+
+Even without being told what season any episode came from, the topic proportions shift noticeably across the 9 seasons—especially around Season 8 and Season 9 after Michael leaves and the main storylines change.
+
+
+
+## What I Learned
+
+
+
+Working through this project showed me how much preprocessing affects text mining results. Standard stop-word lists are great for books, but TV scripts needed an extra filler-word list so words like "yeah" and "hey" did not drown out the actual dialogue. Comparing the `bing` and `afinn` lexicons gave me more confidence in the overall sentiment trends while still showing that dictionary methods miss sarcasm. For topic modeling, using 5-fold cross-validation with perplexity made picking `k` much less arbitrary than just guessing, and the resulting topics lined up well with how the show's cast and storylines evolved over time.
